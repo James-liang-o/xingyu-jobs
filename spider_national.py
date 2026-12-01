@@ -211,6 +211,9 @@ def fetch_national_api(pages=60, page_size=500):
     jobs = []
     base = 'https://www.cdpee.org.cn/api/app-jycy-job/querySearchJobInfo'
     seen_ids = set()
+    import time as _t
+    deadline = _t.time() + 25 * 60   # 总时长上限 25 分钟，防止 Actions 上跑满 6 小时
+    fails = 0                        # 连续失败计数，超过 3 页直接放弃（多为境外访问超时）
     for p in range(1, pages + 1):
         body = None
         for attempt in range(4):  # 单页失败重试，避免网络抖动漏掉整页
@@ -225,7 +228,15 @@ def fetch_national_api(pages=60, page_size=500):
                     print('  API ERR page %d: %s（重试 3 次仍失败）' % (p, e))
                 time.sleep(2 + attempt * 2)
         if body is None:
+            fails += 1
+            if fails >= 3 or _t.time() > deadline:
+                print('  连续失败 %d 页 / 超时，放弃全国接口，使用现有数据' % fails)
+                break
             continue
+        fails = 0
+        if _t.time() > deadline:
+            print('  已达时间上限，停止翻页')
+            break
         data = body.get('data') or {}
         recs = data.get('records', [])
         if not recs:
@@ -311,6 +322,10 @@ def main():
         j.setdefault('is_mental', '精神残疾' in (j.get('dis_str') or ''))
         j.setdefault('is_physical', any(k in (j.get('dis_str') or '') for k in ['肢体残疾', '视力残疾', '听力残疾', '言语残疾']))
     jobs.extend(api_jobs)
+    prev_active = sum(1 for j in prev.values() if j.get('status') != 'expired')
+    if prev_active >= 2000 and len(api_jobs) < prev_active * 0.6:
+        print('  全国接口只拿到 %d 条（上一轮有效 %d 条），疑似网络受限，保持不变，不写盘' % (len(api_jobs), prev_active))
+        raise SystemExit(3)
     print('  全国动态岗位数:', len(api_jobs), '| 心智可投:', sum(1 for j in api_jobs if j.get('is_mh')), '| 精神可投:', sum(1 for j in api_jobs if j.get('is_mental')), '| 身体类:', sum(1 for j in api_jobs if j.get('is_physical')))
 
     # ===== 来源2：甘肃省残疾人就业创业网络服务平台 =====

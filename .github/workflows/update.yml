@@ -13,6 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       PAT: ${{ secrets.XINGYU_PAT }}
     steps:
@@ -22,6 +23,8 @@ jobs:
           python-version: '3.11'
       - run: pip install xlrd requests
       - name: 爬取岗位（源不可达时不阻断，继续用旧数据生成）
+        continue-on-error: true
+        timeout-minutes: 35
         run: |
           python spider_national.py || echo "spider 未完成，继续用现有数据生成"
       # 三站分片同名，必须各自输出到独立目录，否则互相覆盖
