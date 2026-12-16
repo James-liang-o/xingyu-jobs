@@ -981,14 +981,24 @@ window.__chunkCb = function(idx, data){
   JOBS = JOBS.concat(data);
   if(idx + 1 > CHUNK_LOADED) CHUNK_LOADED = idx + 1;
 };
+var CHUNK_TRY = {};  // 分片失败重试计数：CDN 偶发 503，重试两次再放弃
+function fetchChunk(i){
+  CHUNK_REQ[i] = 1;
+  var s = document.createElement('script');
+  s.src = 'jobs_chunk_'+i+'.js';
+  s.onerror = function(){
+    CHUNK_REQ[i] = 0;
+    CHUNK_TRY[i] = (CHUNK_TRY[i] || 0) + 1;
+    if(CHUNK_TRY[i] <= 2){
+      setTimeout(function(){ fetchChunk(i); }, CHUNK_TRY[i] === 1 ? 500 : 1500);
+    }else if(CHUNK_LOADED <= i){
+      CHUNK_LOADED = i + 1;
+    }
+  };
+  document.head.appendChild(s);
+}
 function loadChunk(i){
-  if(i < CHUNK_TOTAL && CHUNK_LOADED <= i && !CHUNK_GOT[i] && !CHUNK_REQ[i]){
-    CHUNK_REQ[i] = 1;
-    var s = document.createElement('script');
-    s.src = 'jobs_chunk_'+i+'.js';
-    s.onerror = function(){ if(CHUNK_LOADED <= i) CHUNK_LOADED = i + 1; };
-    document.head.appendChild(s);
-  }
+  if(i < CHUNK_TOTAL && CHUNK_LOADED <= i && !CHUNK_GOT[i] && !CHUNK_REQ[i]) fetchChunk(i);
 }
 function waitUntil(fn, cb, tries){
   tries = tries || 0;
@@ -2163,7 +2173,20 @@ renderFilters();
 (function autoLoadAll(){
   if(typeof CHUNK_TOTAL === 'undefined' || CHUNK_TOTAL <= 1) return;
   var timer = setInterval(function(){
-    if(CHUNK_LOADED >= CHUNK_TOTAL){ clearInterval(timer); render(); renderFilters(); renderStats(); return; }
+    if(CHUNK_LOADED >= CHUNK_TOTAL){
+      clearInterval(timer);
+      // 收尾补漏：中途失败又被跳过的片重新取一次，确保"全量"名副其实
+      var miss = 0;
+      for(var j = 0; j < CHUNK_TOTAL; j++){
+        if(!CHUNK_GOT[j] && !CHUNK_REQ[j]){ fetchChunk(j); miss++; }
+      }
+      if(miss){
+        setTimeout(function(){ render(); renderFilters(); renderStats(); }, 4000);
+      }else{
+        render(); renderFilters(); renderStats();
+      }
+      return;
+    }
     // 并行预取 4 片，避免大站（80 片）串行加载要一分多钟
     var n = 0;
     for(var i = CHUNK_LOADED; i < CHUNK_TOTAL && n < 4; i++){
