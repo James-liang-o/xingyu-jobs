@@ -9,7 +9,11 @@
   5. 广东省残疾人就业服务网 - 站点入口（SPA，接口未公开，保留入口）
 输出：jobs_national.json（全量+按城市分组） / jobs_national.csv
 """
-import json, re, csv, urllib.request, ssl, time
+import json, re, csv, os, urllib.request, ssl, time
+
+# 全国接口维护/不可用时的兜底：SKIP_NATIONAL=1 只刷新地方来源，全国岗位原样保留（不归档、不清零）
+SKIP_NATIONAL = os.environ.get('SKIP_NATIONAL') == '1'
+NATIONAL_SRC = '中国残联就业服务平台（动态接口）'
 
 HDR = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'}
 CTX = ssl.create_default_context()
@@ -165,6 +169,7 @@ def fetch_prov_api(host, pages=3):
     """爬省级残联就业平台（cdpee 同源系统，getHomeJob 接口）"""
     jobs = []
     base = host + '/api/app-jycy-job/getHomeJob'
+    fails = 0
     for p in range(1, pages + 1):
         try:
             q = urllib.parse.urlencode({'pageNum': p, 'pageSize': 50})
@@ -173,8 +178,13 @@ def fetch_prov_api(host, pages=3):
                 body = json.loads(r.read().decode('utf-8', errors='ignore'))
         except Exception as e:
             print('  省级API ERR %s page %d: %s' % (host, p, e))
+            fails += 1
+            if fails >= 3:      # 同源平台维护时前几页即全挂，不必耗完 15 页
+                print('  %s 连续失败 %d 页，放弃该省级来源' % (host, fails))
+                break
             time.sleep(2)
             continue
+        fails = 0
         data = body.get('data') or {}
         recs = data.get('records', [])
         if not recs:
@@ -317,17 +327,20 @@ def main():
 
     # ===== 来源1：中国残联动态接口（全国） =====
     print('[1/6] 中国残联动态接口（全国，全量翻页，保留全部残疾类型）...')
-    api_jobs = fetch_national_api(pages=200, page_size=500)
+    if SKIP_NATIONAL:
+        api_jobs = []
+        print('  SKIP_NATIONAL=1，本轮不抓全国接口（官方维护中），全国岗位沿用上一轮数据')
+    else:
+        api_jobs = fetch_national_api(pages=200, page_size=500)
     for j in api_jobs:
         j.setdefault('is_mental', '精神残疾' in (j.get('dis_str') or ''))
         j.setdefault('is_physical', any(k in (j.get('dis_str') or '') for k in ['肢体残疾', '视力残疾', '听力残疾', '言语残疾']))
     jobs.extend(api_jobs)
     prev_active = sum(1 for j in prev.values() if j.get('status') != 'expired')
-    if prev_active >= 2000 and len(api_jobs) < prev_active * 0.6:
+    if not SKIP_NATIONAL and prev_active >= 2000 and len(api_jobs) < prev_active * 0.6:
         print('  全国接口只拿到 %d 条（上一轮有效 %d 条），疑似网络受限，保持不变，不写盘' % (len(api_jobs), prev_active))
         raise SystemExit(3)
     print('  全国动态岗位数:', len(api_jobs), '| 心智可投:', sum(1 for j in api_jobs if j.get('is_mh')), '| 精神可投:', sum(1 for j in api_jobs if j.get('is_mental')), '| 身体类:', sum(1 for j in api_jobs if j.get('is_physical')))
-
     # ===== 来源2：甘肃省残疾人就业创业网络服务平台 =====
     print('[2/6] 甘肃省残疾人就业创业网络服务平台...')
     gs_jobs = fetch_prov_api('https://gansu.cdpee.org.cn', pages=15)
@@ -405,7 +418,15 @@ def main():
         if j.get('code'):
             fresh.add(str(j['code']))
     expired = 0
+    kept_national = 0
+    # 本轮返回 0 条的来源（维护/网络不通）：该来源历史记录原样继承，绝不标失效
+    live_src = set(j.get('source') or '' for j in jobs)
     for code, old in prev.items():
+        src = old.get('source') or ''
+        if src not in live_src:
+            jobs.append(dict(old))
+            kept_national += 1
+            continue
         if code not in fresh:
             old = dict(old)
             old['status'] = 'expired'
@@ -414,6 +435,8 @@ def main():
             expired += 1
     if expired:
         print('归档失效岗位:', expired, '条')
+    if kept_national:
+        print('沿用上一轮岗位（本轮该来源 0 条）:', kept_national, '条')
 
     # 按城市分组（拼音首字母索引）
     city_map = {}

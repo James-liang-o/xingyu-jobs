@@ -98,6 +98,8 @@ except Exception:
 
 jobs = data['jobs']
 updated_at = data['updated_at']
+if data.get('note'):
+    updated_at = updated_at + '（' + data['note'] + '）'
 total_mh = data.get('total_mh', 0)
 
 # 精简字段，只留展示所需
